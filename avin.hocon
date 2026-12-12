@@ -1,0 +1,5 @@
+package { name = "metrics", version = "0.0.1", description = "Request metrics for turbine: a middleware counting and timing the requests of a router's subtree by matched route, and a handler exposing an avin.metrics registry to Prometheus" }
+
+dependencies {
+  turbine { git = "github.com/turbineserver/turbine", version = "0.0.2" }
+}

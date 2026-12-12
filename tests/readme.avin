@@ -1,0 +1,163 @@
+module tests
+
+// The README's examples: the `/api` scope counted and served, its exposition answering the two lines
+// the README shows; the same router built; the options, traps and `metricsHandler`; and the scoping
+// rules of the root router, a router mounted at `/` and a wrapped table.
+import avin.metrics.Registry
+import avin.net.http
+import avin.net.http.{Response, ServerRequest}
+import avin.time.millis
+import dev.turbineserver.metrics.{defaultBuckets, Metrics, MetricsContentType, metricsHandler}
+import dev.turbineserver.turbine.{get, mount, put, router, Router, scope, use}
+
+readmeUser(r: ServerRequest) -> Response = Response.text(200, s"user ${r.param("id")}")
+
+readmeSaveUser(r: ServerRequest) -> Response = Response.text(200, s"saved ${r.param("id")}")
+
+// The README's block-form app, counted by `requests`.
+readmeApp(requests: Metrics) -> Router = router
+  get("/metrics", requests.handler)
+  scope("/api")
+    use(requests.middleware)
+    get("/users/:id", readmeUser)
+    put("/users/:id", readmeSaveUser)
+
+// The README's builder-form app, counted by `requests`.
+readmeBuiltApp(requests: Metrics) -> Router = router()
+  .get("/metrics", requests.handler)
+  .mount("/api", router().use(requests.middleware).get("/users/:id", readmeUser).put("/users/:id", readmeSaveUser))
+
+val readmeShown = [
+  "http_requests_total{method=\"GET\",route=\"/api/users/:id\",status=\"2xx\"} 2",
+  "http_requests_total{method=\"GET\",route=\"unmatched\",status=\"4xx\"} 1"
+]
+
+// The README's claims about the example, against the table of `app`.
+readmeAnswers(app: (Metrics) -> Router)
+  val requests = Metrics()
+  val table = app(requests).compile().ok.get
+  assertEq(table.handle(ServerRequest("GET", "/api/users/7")).text, "user 7")
+  assertEq(table.handle(ServerRequest("GET", "/api/users/8")).text, "user 8")
+  assertEq(table.handle(ServerRequest("GET", "/api/nothing")).status, 404)
+  val shown = table.handle(ServerRequest("GET", "/metrics"))
+  assertEq(linesOf(shown.text, "http_requests_total{"), readmeShown)
+  assertEq(
+    linesOf(shown.text, "# TYPE "),
+    [
+      "# TYPE http_requests_total counter",
+      "# TYPE http_request_duration_seconds histogram",
+      "# TYPE http_requests_in_flight gauge"
+    ]
+  )
+  assertEq(table.handle(ServerRequest("PUT", "/api/users/7")).text, "saved 7")
+  assertEq(table.handle(ServerRequest("HEAD", "/api/users/7")).status, 200)
+  assertEq(table.handle(ServerRequest("PURGE", "/api/users/7")).status, 405)
+  assertEq(
+    linesOf(requests.render, "http_requests_total{"),
+    [
+      "http_requests_total{method=\"GET\",route=\"/api/users/:id\",status=\"2xx\"} 2",
+      "http_requests_total{method=\"GET\",route=\"unmatched\",status=\"4xx\"} 1",
+      "http_requests_total{method=\"HEAD\",route=\"/api/users/:id\",status=\"2xx\"} 1",
+      "http_requests_total{method=\"PUT\",route=\"/api/users/:id\",status=\"2xx\"} 1",
+      "http_requests_total{method=\"_other\",route=\"unmatched\",status=\"4xx\"} 1"
+    ]
+  )
+
+@test("the README's example served: its exposition answers the lines the README shows")
+readmeServe()
+  val requests = Metrics()
+  val table = readmeApp(requests).compile().ok.get
+  val server = http.serve("127.0.0.1", 0, table.handle).ok.get
+  defer server.shutdown()
+  val base = s"http://127.0.0.1:${server.port()}"
+  _ = http.get(base + "/api/users/7").ok.get
+  _ = http.get(base + "/api/users/8").ok.get
+  _ = http.get(base + "/api/nothing").ok.get
+  val shown = http.get(base + "/metrics").ok.get
+  assertEq(linesOf(shown.text, "http_requests_total{"), readmeShown)
+
+@test("the README's claims hold of its block form and of its builder form")
+readmeForms()
+  readmeAnswers(readmeApp)
+  readmeAnswers(readmeBuiltApp)
+
+@test("the README's options: buckets, clock, registry, series bound and the unmatched label")
+readmeOptions()
+  assertEq(Metrics().buckets, defaultBuckets)
+  assertEq(defaultBuckets.length, 11)
+  assertEq(s"${defaultBuckets(0)} ${defaultBuckets(10)}", "5ms 10s")
+  val time = Stepped()
+  val r = Registry()
+  r.counter("jobs_total", "Jobs run.").inc()
+  val requests = Metrics([millis(1)], time.clock, r, 1, "none")
+  val app = router
+    use(requests.middleware)
+    get("/wait/:t", q -> time.take(q))
+  val table = app.compile().ok.get
+  _ = table.handle(ServerRequest("GET", "/wait/2000"))
+  _ = table.handle(ServerRequest("GET", "/missing"))
+  assertEq(
+    linesOf(requests.render, "http_requests_total{"),
+    [
+      "http_requests_total{method=\"GET\",route=\"/wait/:t\",status=\"2xx\"} 1",
+      "http_requests_total{method=\"_overflow\",route=\"_overflow\",status=\"_overflow\"} 1"
+    ]
+  )
+  assertEq(
+    linesOf(requests.render, "http_request_duration_seconds_sum{method=\"GET\""),
+    ["http_request_duration_seconds_sum{method=\"GET\",route=\"/wait/:t\"} 0.002"]
+  )
+  assertEq(linesOf(requests.render, "jobs_total "), ["jobs_total 1"])
+  assertEq(requests.inFlight, long(0))
+  assertEq(requests.render, r.render)
+
+@test("the README's `metricsHandler` exposes any registry, of the type `MetricsContentType`")
+readmeHandler()
+  val r = Registry()
+  r.gauge("queue_depth", "Jobs waiting.").set(3)
+  val shown = metricsHandler(r)(ServerRequest("GET", "/metrics"))
+  assertEq(s"${shown.status} ${shown.header("Content-Type") == Some(MetricsContentType)}", "200 true")
+  assertEq(linesOf(shown.text, "queue_depth "), ["queue_depth 3"])
+
+@test(should_trap: "each is above zero")
+readmeBucketTrap()
+  _ = Metrics([millis(0)])
+
+@test(should_trap: "is already in the registry")
+readmeTwiceTrap()
+  val r = Registry()
+  _ = Metrics(registry = r)
+  _ = Metrics(registry = r)
+
+@test("the README's scoping rules: the root router counts every `404`, a wrapped table counts none by route")
+readmeScoping()
+  val partial = Metrics()
+  val api = router().use(partial.middleware).get("/users/:id", readmeUser)
+  val partly = router().get("/metrics", partial.handler).mount("/", api).compile().ok.get
+  _ = partly.handle(ServerRequest("GET", "/nothing"))
+  _ = partly.handle(ServerRequest("GET", "/users/1"))
+  assertEq(
+    linesOf(partial.render, "http_requests_total{"),
+    ["http_requests_total{method=\"GET\",route=\"/users/:id\",status=\"2xx\"} 1"]
+  )
+  val whole = Metrics()
+  val covered = router().use(whole.middleware).get("/metrics", whole.handler).mount(
+    "/",
+    router().get("/users/:id", readmeUser)
+  ).compile().ok.get
+  _ = covered.handle(ServerRequest("GET", "/nothing"))
+  _ = covered.handle(ServerRequest("GET", "/metrics"))
+  assertEq(
+    linesOf(whole.render, "http_requests_total{"),
+    [
+      "http_requests_total{method=\"GET\",route=\"/metrics\",status=\"2xx\"} 1",
+      "http_requests_total{method=\"GET\",route=\"unmatched\",status=\"4xx\"} 1"
+    ]
+  )
+  val outside = Metrics()
+  val wrapped = outside.middleware(router().get("/users/:id", readmeUser).compile().ok.get.handle)
+  _ = wrapped(ServerRequest("GET", "/users/1"))
+  assertEq(
+    linesOf(outside.render, "http_requests_total{"),
+    ["http_requests_total{method=\"GET\",route=\"unmatched\",status=\"2xx\"} 1"]
+  )

@@ -1,0 +1,275 @@
+module tests
+
+// Request metrics without a connection: requests counted by method, route pattern and status class;
+// latencies counted into fixed buckets, cumulatively, a time equal to a bound counted in its bucket,
+// one past the last only in `+Inf`, a negative one as zero; the sum and count; custom buckets, none at
+// all among them; label values escaped; the exposition handler and its content type; `observe`
+// called directly; the in-flight gauge while handlers are held; a `Metrics` shared by threads
+// answering and rendering at once, its counts exact; and the traps of bad buckets and of a second
+// `Metrics` in one registry.
+import avin.metrics.Registry
+import avin.net.http.{Handler, Response, ServerRequest}
+import avin.threads.{Atomic, Channel, spawn}
+import avin.time.{Duration, micros, millis, seconds}
+import dev.turbineserver.metrics.{defaultBuckets, methodLabel, Metrics, MetricsContentType, metricsHandler}
+import dev.turbineserver.turbine.{get, post, router, scope, use}
+
+// The exposition of the three families after the requests `counted` makes, each family's series in
+// the order of their label values.
+val countedLines: Vector[string] = [
+  "# HELP http_requests_total Requests answered, by method, route and status class.",
+  "# TYPE http_requests_total counter",
+  "http_requests_total{method=\"GET\",route=\"/api/fail/:t\",status=\"5xx\"} 1",
+  "http_requests_total{method=\"GET\",route=\"/api/q\\\"uo\\\\te/:t\",status=\"2xx\"} 1",
+  "http_requests_total{method=\"GET\",route=\"/api/wait/:t\",status=\"2xx\"} 6",
+  "http_requests_total{method=\"POST\",route=\"/api/wait/:t\",status=\"2xx\"} 1",
+  "# HELP http_request_duration_seconds Time taken to answer a request, by method and route.",
+  "# TYPE http_request_duration_seconds histogram",
+  "http_request_duration_seconds_bucket{method=\"GET\",route=\"/api/fail/:t\",le=\"0.001\"} 0",
+  "http_request_duration_seconds_bucket{method=\"GET\",route=\"/api/fail/:t\",le=\"0.01\"} 1",
+  "http_request_duration_seconds_bucket{method=\"GET\",route=\"/api/fail/:t\",le=\"1\"} 1",
+  "http_request_duration_seconds_bucket{method=\"GET\",route=\"/api/fail/:t\",le=\"+Inf\"} 1",
+  "http_request_duration_seconds_sum{method=\"GET\",route=\"/api/fail/:t\"} 0.0025",
+  "http_request_duration_seconds_count{method=\"GET\",route=\"/api/fail/:t\"} 1",
+  "http_request_duration_seconds_bucket{method=\"GET\",route=\"/api/q\\\"uo\\\\te/:t\",le=\"0.001\"} 1",
+  "http_request_duration_seconds_bucket{method=\"GET\",route=\"/api/q\\\"uo\\\\te/:t\",le=\"0.01\"} 1",
+  "http_request_duration_seconds_bucket{method=\"GET\",route=\"/api/q\\\"uo\\\\te/:t\",le=\"1\"} 1",
+  "http_request_duration_seconds_bucket{method=\"GET\",route=\"/api/q\\\"uo\\\\te/:t\",le=\"+Inf\"} 1",
+  "http_request_duration_seconds_sum{method=\"GET\",route=\"/api/q\\\"uo\\\\te/:t\"} 0.000001",
+  "http_request_duration_seconds_count{method=\"GET\",route=\"/api/q\\\"uo\\\\te/:t\"} 1",
+  "http_request_duration_seconds_bucket{method=\"GET\",route=\"/api/wait/:t\",le=\"0.001\"} 2",
+  "http_request_duration_seconds_bucket{method=\"GET\",route=\"/api/wait/:t\",le=\"0.01\"} 4",
+  "http_request_duration_seconds_bucket{method=\"GET\",route=\"/api/wait/:t\",le=\"1\"} 5",
+  "http_request_duration_seconds_bucket{method=\"GET\",route=\"/api/wait/:t\",le=\"+Inf\"} 6",
+  "http_request_duration_seconds_sum{method=\"GET\",route=\"/api/wait/:t\"} 2.012002",
+  "http_request_duration_seconds_count{method=\"GET\",route=\"/api/wait/:t\"} 6",
+  "http_request_duration_seconds_bucket{method=\"POST\",route=\"/api/wait/:t\",le=\"0.001\"} 1",
+  "http_request_duration_seconds_bucket{method=\"POST\",route=\"/api/wait/:t\",le=\"0.01\"} 1",
+  "http_request_duration_seconds_bucket{method=\"POST\",route=\"/api/wait/:t\",le=\"1\"} 1",
+  "http_request_duration_seconds_bucket{method=\"POST\",route=\"/api/wait/:t\",le=\"+Inf\"} 1",
+  "http_request_duration_seconds_sum{method=\"POST\",route=\"/api/wait/:t\"} 0",
+  "http_request_duration_seconds_count{method=\"POST\",route=\"/api/wait/:t\"} 1",
+  "# HELP http_requests_in_flight Requests being answered now.",
+  "# TYPE http_requests_in_flight gauge",
+  "http_requests_in_flight 0"
+]
+
+// A `Metrics` of three buckets on `time`, covering the `/api` scope of a table that also serves its
+// exposition at `/metrics`, outside the scope; and the requests the case makes of it: six `GET`s
+// timed at 0 us, exactly 1 ms, just past it, exactly 10 ms, exactly 1 s and past every bound, a
+// `POST`, a `503`, a pattern needing escapes, a path nothing matches and the exposition itself.
+counted(time: Stepped) -> (Metrics, Response)
+  val m = Metrics([millis(1), millis(10), seconds(1)], time.clock)
+  val handler: Handler = r -> time.take(r)
+  val app = router
+    scope("/api")
+      use(m.middleware)
+      get("/wait/:t", handler)
+      post("/wait/:t", _ -> Response.empty(201))
+      get("/fail/:t", handler)
+      get("/q\"uo\\te/:t", handler)
+    get("/metrics", m.handler)
+  val table = compiled(app)
+  for t in ["0", "1000", "1001", "10000", "1000000", "1000001"]
+    _ = table.handle(ServerRequest("GET", s"/api/wait/$t"))
+  _ = table.handle(ServerRequest("POST", "/api/wait/5"))
+  _ = table.handle(ServerRequest("GET", "/api/fail/2500"))
+  _ = table.handle(ServerRequest("GET", "/api/q%22uo%5Cte/1"))
+  _ = table.handle(ServerRequest("GET", "/nowhere"))
+  (m, table.handle(ServerRequest("GET", "/metrics")))
+
+@test("requests counted by method, route pattern and status class, latencies into cumulative buckets")
+countedByRoute()
+  val (m, shown) = counted(Stepped())
+  assertEq(shown.status, 200)
+  assertEq(shown.text, countedLines.mkString("\n") + "\n")
+  assertEq(m.render, shown.text)
+
+@test("the exposition handler answers the type of the Prometheus text format")
+exposedType()
+  val (_, shown) = counted(Stepped())
+  assertEq(shown.header("Content-Type"), Some("text/plain; version=0.0.4; charset=utf-8"))
+  assertEq(shown.header("Content-Type"), Some(MetricsContentType))
+  val r = Registry()
+  r.counter("jobs_total", "Jobs run.").inc()
+  val alone = metricsHandler(r)(ServerRequest("GET", "/anything"))
+  assertEq(s"${alone.status} ${alone.header("Content-Type") == Some(MetricsContentType)}", "200 true")
+  assertEq(alone.text, "# HELP jobs_total Jobs run.\n# TYPE jobs_total counter\njobs_total 1\n")
+
+@test("`observe` counts what it is told, a negative time as zero and any status by its first digit")
+observedDirectly()
+  val (m, _) = counted(Stepped())
+  m.observe("GET", "/api/wait/:t", 200, micros(-5))
+  m.observe("PATCH", "/elsewhere", 101, seconds(2))
+  m.observe("GET", "/odd", 99, millis(1))
+  assertEq(
+    linesOf(m.render, "http_requests_total{"),
+    [
+      "http_requests_total{method=\"GET\",route=\"/api/fail/:t\",status=\"5xx\"} 1",
+      "http_requests_total{method=\"GET\",route=\"/api/q\\\"uo\\\\te/:t\",status=\"2xx\"} 1",
+      "http_requests_total{method=\"GET\",route=\"/api/wait/:t\",status=\"2xx\"} 7",
+      "http_requests_total{method=\"GET\",route=\"/odd\",status=\"0xx\"} 1",
+      "http_requests_total{method=\"PATCH\",route=\"/elsewhere\",status=\"1xx\"} 1",
+      "http_requests_total{method=\"POST\",route=\"/api/wait/:t\",status=\"2xx\"} 1"
+    ]
+  )
+  val wait = "{method=\"GET\",route=\"/api/wait/:t\""
+  assertEq(
+    linesOf(m.render, "http_request_duration_seconds_bucket" + wait),
+    [
+      "http_request_duration_seconds_bucket" + wait + ",le=\"0.001\"} 3",
+      "http_request_duration_seconds_bucket" + wait + ",le=\"0.01\"} 5",
+      "http_request_duration_seconds_bucket" + wait + ",le=\"1\"} 6",
+      "http_request_duration_seconds_bucket" + wait + ",le=\"+Inf\"} 7"
+    ]
+  )
+  assertEq(
+    linesOf(m.render, "http_request_duration_seconds_sum" + wait),
+    ["http_request_duration_seconds_sum" + wait + "} 2.012002"]
+  )
+  val patched = "{method=\"PATCH\",route=\"/elsewhere\""
+  assertEq(
+    linesOf(m.render, "http_request_duration_seconds_bucket" + patched),
+    [
+      "http_request_duration_seconds_bucket" + patched + ",le=\"0.001\"} 0",
+      "http_request_duration_seconds_bucket" + patched + ",le=\"0.01\"} 0",
+      "http_request_duration_seconds_bucket" + patched + ",le=\"1\"} 0",
+      "http_request_duration_seconds_bucket" + patched + ",le=\"+Inf\"} 1"
+    ]
+  )
+  assertEq(
+    linesOf(m.render, "http_request_duration_seconds_sum" + patched),
+    ["http_request_duration_seconds_sum" + patched + "} 2"]
+  )
+  assertEq(
+    linesOf(m.render, "http_request_duration_seconds_sum{method=\"GET\",route=\"/odd\""),
+    ["http_request_duration_seconds_sum{method=\"GET\",route=\"/odd\"} 0.001"]
+  )
+
+@test("no buckets keeps only `+Inf`, the sum and the count; the default buckets run from 5 ms to 10 s")
+bucketsChosen()
+  val bare = Metrics(Vector.empty[Duration](), Stepped().clock)
+  bare.observe("GET", "/", 200, millis(3))
+  assertEq(
+    bare.render,
+    [
+      "# HELP http_requests_total Requests answered, by method, route and status class.",
+      "# TYPE http_requests_total counter",
+      "http_requests_total{method=\"GET\",route=\"/\",status=\"2xx\"} 1",
+      "# HELP http_request_duration_seconds Time taken to answer a request, by method and route.",
+      "# TYPE http_request_duration_seconds histogram",
+      "http_request_duration_seconds_bucket{method=\"GET\",route=\"/\",le=\"+Inf\"} 1",
+      "http_request_duration_seconds_sum{method=\"GET\",route=\"/\"} 0.003",
+      "http_request_duration_seconds_count{method=\"GET\",route=\"/\"} 1",
+      "# HELP http_requests_in_flight Requests being answered now.",
+      "# TYPE http_requests_in_flight gauge",
+      "http_requests_in_flight 0"
+    ].mkString("\n") + "\n"
+  )
+  assertEq(Metrics().buckets.toString(), "[5ms, 10ms, 25ms, 50ms, 100ms, 250ms, 500ms, 1s, 2.5s, 5s, 10s]")
+  assertEq(Metrics().buckets, defaultBuckets)
+  assertEq(Metrics([micros(1)]).buckets, [micros(1)])
+  assertEq(Metrics([millis(1), millis(2)]).buckets, [millis(1), millis(2)])
+
+@test("a method HTTP defines is its own label, any other `_other`")
+methodsLabelled()
+  assertEq(
+    ["GET", "HEAD", "POST", "PUT", "DELETE", "CONNECT", "OPTIONS", "TRACE", "PATCH"].map(methodLabel),
+    ["GET", "HEAD", "POST", "PUT", "DELETE", "CONNECT", "OPTIONS", "TRACE", "PATCH"]
+  )
+  assertEq(["get", "PURGE", ""].map(methodLabel), ["_other", "_other", "_other"])
+  val m = Metrics()
+  m.observe("PURGE", "/cache", 204, millis(1))
+  assertEq(
+    linesOf(m.render, "http_requests_total{"),
+    ["http_requests_total{method=\"_other\",route=\"/cache\",status=\"2xx\"} 1"]
+  )
+
+@test("the in-flight gauge counts handlers held at once, and falls back once they are let go")
+heldInFlight()
+  val gauge = Metrics()
+  val hold = Channel[unit](0)
+  val entered = Channel[unit](3)
+  val held = gauge.middleware(_ ->
+    entered.send(())
+    _ = hold.receive()
+    Response.empty(204))
+  assertEq(gauge.inFlight, long(0))
+  val waiting = Vector.tabulate(3, i -> spawn(() -> held(ServerRequest("GET", "/held")).status))
+  for _ in 0 ..< 3
+    _ = entered.receive()
+  assertEq(gauge.inFlight, long(3))
+  assertEq(linesOf(gauge.render, "http_requests_in_flight "), ["http_requests_in_flight 3"])
+  for _ in 0 ..< 3
+    hold.send(())
+  assertEq(waiting.map(t -> t.join()), [204, 204, 204])
+  assertEq(gauge.inFlight, long(0))
+
+@test("a `Metrics` shared by eight threads answering and a ninth rendering keeps exact counts")
+sharedByThreads()
+  val shared = Metrics()
+  val app = router
+    scope("/c")
+      use(shared.middleware)
+      get("/ok/:n", _ -> Response.empty(204))
+      get("/missing/:n", _ -> Response.empty(404))
+      post("/made/:n", _ -> Response.empty(201))
+      get("/broken/:n", _ -> Response.empty(500))
+  val busy = compiled(app)
+  val done = Atomic(false)
+  val renderer = spawn(() ->
+    var renders = 0
+    while !done.load()
+      _ = shared.render
+      renders += 1
+    renders > 0)
+  val paths = ["/c/ok/", "/c/missing/", "/c/made/", "/c/broken/"]
+  val workers = Vector.tabulate(8, w -> spawn(() ->
+    for i in 0 ..< 250
+      val p = paths(i % 4)
+      _ = busy.handle(ServerRequest(if p == "/c/made/" then "POST" else "GET", p + i.toString()))
+    ()))
+  for w in workers
+    w.join()
+  done.store(true)
+  assertEq(renderer.join(), true)
+  assertEq(
+    linesOf(shared.render, "http_requests_total{"),
+    [
+      "http_requests_total{method=\"GET\",route=\"/c/broken/:n\",status=\"5xx\"} 496",
+      "http_requests_total{method=\"GET\",route=\"/c/missing/:n\",status=\"4xx\"} 504",
+      "http_requests_total{method=\"GET\",route=\"/c/ok/:n\",status=\"2xx\"} 504",
+      "http_requests_total{method=\"POST\",route=\"/c/made/:n\",status=\"2xx\"} 496"
+    ]
+  )
+  assertEq(
+    shared.render.split("\n").filter(l -> l.contains("_count")),
+    [
+      "http_request_duration_seconds_count{method=\"GET\",route=\"/c/broken/:n\"} 496",
+      "http_request_duration_seconds_count{method=\"GET\",route=\"/c/missing/:n\"} 504",
+      "http_request_duration_seconds_count{method=\"GET\",route=\"/c/ok/:n\"} 504",
+      "http_request_duration_seconds_count{method=\"POST\",route=\"/c/made/:n\"} 496"
+    ]
+  )
+  assertEq(shared.inFlight, long(0))
+
+@test(should_trap: "a latency bucket of 0s: each is above zero")
+bucketAtZero()
+  _ = Metrics([micros(0), micros(1)])
+
+@test(should_trap: "the latency buckets 5ms and 5ms: each is above the one before")
+bucketsOutOfOrder()
+  _ = Metrics([millis(1), millis(5), millis(5)])
+
+@test("a `Metrics` shares a registry with other families, its names being different")
+sharedRegistry()
+  val r = Registry()
+  r.counter("jobs_total", "Jobs run.").inc()
+  _ = Metrics(registry = r)
+  assertEq(r.names, ["jobs_total", "http_requests_total", "http_request_duration_seconds", "http_requests_in_flight"])
+
+@test(should_trap: "a metric named `http_requests_total` is already in the registry")
+twiceInOneRegistry()
+  val r = Registry()
+  _ = Metrics(registry = r)
+  _ = Metrics(registry = r)

@@ -1,0 +1,25 @@
+module tests
+
+// What the tests share: a clock a handler moves, a route table compiled or trapping, and the lines
+// of a rendering that begin with a prefix.
+import avin.net.http.{Response, ServerRequest}
+import avin.threads.Atomic
+import avin.time.Duration
+import dev.turbineserver.turbine.{Router, RouteTable}
+
+// A clock a handler moves: each request takes the time its path's last segment names, in micros,
+// and is answered `503` under a path holding `/fail/`, `200` otherwise.
+class Stepped(): Sendable
+  val now = Atomic(long(0))
+  clock -> @sendable () -> Duration = () -> Duration(now.load())
+  take(r: ServerRequest) -> Response
+    _ = now.add(r.segments(r.segments.length - 1).toLong())
+    Response.text(if r.path.contains("/fail/") then 503 else 200, "ok")
+
+// The table `r` compiles to, trapping where it does not compile.
+compiled(r: Router) -> RouteTable = r.compile() match
+  Ok(table) -> table
+  Err(problems) -> fail(s"the router does not compile: ${problems.mkString("; ")}")
+
+// The lines of `text` beginning with `prefix`, in order.
+linesOf(text: string, prefix: string) -> Vector[string] = text.split("\n").filter(l -> l.startsWith(prefix))

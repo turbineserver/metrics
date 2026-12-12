@@ -1,0 +1,121 @@
+module dev.turbineserver.metrics
+
+// Request metrics for turbine, kept in an `avin.metrics` registry: a middleware counting the requests
+// it covers by method, matched route and status class, timing them into a latency histogram, and
+// keeping how many are being answered at once; and a handler answering a registry in the Prometheus
+// text exposition format, mounted as a route like any other.
+
+import avin.metrics.{Counter, Gauge, Histogram, Registry, TextContentType, defaultMaxSeries}
+import avin.net.http.{Handler, Response, ServerRequest}
+import avin.time.{Duration, millis, monotonic, seconds}
+import dev.turbineserver.turbine.Middleware
+
+// The latency buckets a `Metrics` counts into unless given others: from 5 milliseconds to 10 seconds.
+val defaultBuckets: Vector[Duration] = Vector(
+  millis(5),
+  millis(10),
+  millis(25),
+  millis(50),
+  millis(100),
+  millis(250),
+  millis(500),
+  seconds(1),
+  millis(2500),
+  seconds(5),
+  seconds(10)
+)
+
+// The route label of a request no route matched, unless a `Metrics` is given another: the requests
+// a route table answers `404` or `405` itself. No pattern can be this label, as every pattern begins
+// with `/`.
+val UnmatchedRoute: string = "unmatched"
+
+// The type of the Prometheus text exposition format, version 0.0.4, which a metrics handler answers.
+val MetricsContentType: string = TextContentType
+
+// A handler answering `registry.render` as `200`, of the type `MetricsContentType`.
+metricsHandler(registry: Registry) -> Handler = _ ->
+  val text = registry.render
+  Response.bytes(200, Array.tabulate(text.byteLength, i -> text.byteAt(i)), MetricsContentType)
+
+// The method a request is counted by: one of the methods HTTP defines (`GET`, `HEAD`, `POST`, `PUT`,
+// `DELETE`, `CONNECT`, `OPTIONS`, `TRACE` and `PATCH`) as it is, any other `_other`, so a client
+// sending made-up methods makes no new series.
+methodLabel(method: string) -> string = method match
+  "GET" | "HEAD" | "POST" | "PUT" | "DELETE" | "CONNECT" | "OPTIONS" | "TRACE" | "PATCH" -> method
+  _ -> "_other"
+
+// The requests a router's subtree has answered, kept in `registry`. Its `middleware` counts each
+// request it covers in `http_requests_total`, by its method (as `methodLabel` names it), its route
+// and the class of its status (`2xx`), and times it into `http_request_duration_seconds`, a histogram
+// of `buckets`, upper bounds in increasing order, each a duration above zero; any other order, or a
+// bound not above zero, traps. A request being answered is counted in the gauge
+// `http_requests_in_flight`.
+//
+// A request's route is the full pattern of the route turbine matched, `/users/:id` for `/users/7`, so
+// the series stay as few as the routes however many paths are asked for. A request no route matched,
+// which the route table answers `404` or `405` through the middleware covering it, has the route
+// `unmatched`. The time is read from `clock` before and after the handler. Each family holds at most
+// `maxSeries` series, as `avin.metrics` guards them. Making two `Metrics` in one registry traps, as
+// making any name twice does.
+class Metrics(
+    val buckets: Vector[Duration] = defaultBuckets,
+    private val clock: @sendable () -> Duration = monotonic,
+    val registry: Registry = Registry(),
+    maxSeries: int = defaultMaxSeries,
+    val unmatched: string = UnmatchedRoute
+): Sendable
+  for i in 0 ..< buckets.length
+    if buckets(i).micros <= 0 then fail(s"a latency bucket of ${buckets(i)}: each is above zero")
+    if i > 0 && buckets(i) <= buckets(i - 1) then
+      fail(s"the latency buckets ${buckets(i - 1)} and ${buckets(i)}: each is above the one before")
+
+  private val requests: Counter = registry.counter(
+    "http_requests_total",
+    "Requests answered, by method, route and status class.",
+    ["method", "route", "status"],
+    maxSeries
+  )
+  private val latency: Histogram = registry.histogram(
+    "http_request_duration_seconds",
+    "Time taken to answer a request, by method and route.",
+    ["method", "route"],
+    buckets.map(b -> b.toSecondsReal),
+    maxSeries
+  )
+  private val active: Gauge = registry.gauge("http_requests_in_flight", "Requests being answered now.")
+
+  // The middleware that counts and times each request it covers: in a router, every request under
+  // the prefix the router is mounted at, those the route table answers `404` or `405` included.
+  middleware -> Middleware = next -> request -> measured(next, request)
+
+  private measured(next: Handler, request: ServerRequest) -> Response
+    active.inc()
+    val start = clock()
+    val response = next(request)
+    val took = clock() - start
+    active.dec()
+    observe(request.method, request.route.getOrElse(unmatched), response.status, took)
+    response
+
+  // Counts one request of `method` to the route `route`, answered `status` after `took`: what the
+  // middleware does for each request, for a program counting requests it answers another way. A
+  // negative time counts as zero.
+  observe(method: string, route: string, status: int, took: Duration)
+    val m = methodLabel(method)
+    requests.labels(m, route, statusClass(status)).inc()
+    latency.labels(m, route).observe(if took.micros < 0 then Duration.Zero else took)
+
+  // How many requests the middleware is passing on now, not yet answered.
+  inFlight -> long = long(active.value)
+
+  // The registry in the Prometheus text exposition format: every family in it, these three among
+  // them, each one's series ordered by their label values.
+  render -> string = registry.render
+
+  // A handler answering `render` as `200`, of the type `MetricsContentType`: the handler of a route
+  // such as `get("/metrics", m.handler)`.
+  handler -> Handler = metricsHandler(registry)
+
+// The class of a status, its first digit followed by `xx`: `2xx` for 204.
+private statusClass(status: int) -> string = s"${status / 100}xx"

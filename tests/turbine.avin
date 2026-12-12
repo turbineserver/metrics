@@ -1,0 +1,220 @@
+module tests
+
+// The middleware in compiled turbine route tables: requests labelled by the full pattern of the route
+// matched, mount prefixes included, however many paths reach it; the table's own `404` and `405`
+// inside the covered subtree counted under `unmatched`, or a label chosen; routes and unmatched paths
+// outside the subtree not counted; a `HEAD` answered by a `GET` route labelled by that route; the
+// block form and the builder form counting alike; a router mounted at `/` and the `404` its parent
+// answers; a middleware wrapped around the whole table seeing no route; the module imported beside
+// `avin.metrics`; and requests through a server, the exposition read back over the wire.
+import avin.metrics
+import avin.net.http
+import avin.net.http.{Handler, Response}
+import avin.time.millis
+import dev.turbineserver.metrics.{Metrics, MetricsContentType}
+import dev.turbineserver.turbine.{get, mount, put, router, Router, RouteTable, scope, use}
+
+// A handler answering 200 with `name`.
+named(name: string) -> Handler = _ -> Response.text(200, name)
+
+// An app whose `/api` subtree is counted by `m`, declared by blocks, its exposition at `/metrics`.
+blockApp(m: Metrics) -> Router = router
+  get("/health", named("health"))
+  get("/metrics", m.handler)
+  scope("/api")
+    use(m.middleware)
+    get("/items", named("items"))
+    put("/items/:id", named("put item"))
+    mount("/users", router().get("/:id", named("user")))
+
+// The same app, built.
+builtApp(m: Metrics) -> Router = router()
+  .get("/health", named("health"))
+  .get("/metrics", m.handler)
+  .mount(
+    "/api",
+    router().use(m.middleware).get("/items", named("items")).put("/items/:id", named("put item")).mount(
+      "/users",
+      router().get("/:id", named("user"))
+    )
+  )
+
+// The `http_requests_total` series of `m`.
+totals(m: Metrics) -> Vector[string] = linesOf(m.render, "http_requests_total{")
+
+// What the app's table counts, for an app declared either way.
+countsOf(app: (Metrics) -> Router)
+  val m = Metrics()
+  val table = compiled(app(m))
+  for id in ["1", "2", "3", "caf%C3%A9"]
+    assertEq(table.handle(http.ServerRequest("PUT", s"/api/items/$id")).text, "put item")
+  assertEq(table.handle(http.ServerRequest("GET", "/api/users/7")).text, "user")
+  assertEq(table.handle(http.ServerRequest("GET", "/api/items")).text, "items")
+  assertEq(table.handle(http.ServerRequest("HEAD", "/api/items")).status, 200)
+  assertEq(table.handle(http.ServerRequest("GET", "/api/nothing")).status, 404)
+  assertEq(table.handle(http.ServerRequest("GET", "/api/items/7")).status, 405)
+  assertEq(table.handle(http.ServerRequest("DELETE", "/api/items")).status, 405)
+  assertEq(table.handle(http.ServerRequest("GET", "/health")).text, "health")
+  assertEq(table.handle(http.ServerRequest("GET", "/nothing")).status, 404)
+  assertEq(table.handle(http.ServerRequest("PUT", "/health")).status, 405)
+  assertEq(
+    totals(m),
+    [
+      "http_requests_total{method=\"DELETE\",route=\"unmatched\",status=\"4xx\"} 1",
+      "http_requests_total{method=\"GET\",route=\"/api/items\",status=\"2xx\"} 1",
+      "http_requests_total{method=\"GET\",route=\"/api/users/:id\",status=\"2xx\"} 1",
+      "http_requests_total{method=\"GET\",route=\"unmatched\",status=\"4xx\"} 2",
+      "http_requests_total{method=\"HEAD\",route=\"/api/items\",status=\"2xx\"} 1",
+      "http_requests_total{method=\"PUT\",route=\"/api/items/:id\",status=\"2xx\"} 4"
+    ]
+  )
+  assertEq(m.inFlight, long(0))
+
+@test("requests labelled by the matched pattern, the table's `404` and `405` as `unmatched`, in the block form")
+blockCounts()
+  countsOf(blockApp)
+
+@test("requests labelled by the matched pattern, the table's `404` and `405` as `unmatched`, in the builder form")
+builtCounts()
+  countsOf(builtApp)
+
+@test("the block form and the builder form list the same routes, the `/api` ones covered by one middleware")
+sameEndpoints()
+  val block = compiled(blockApp(Metrics()))
+  val built = compiled(builtApp(Metrics()))
+  val listing = (t: RouteTable) -> t.endpoints.map(e -> s"${e.method} ${e.pattern} ${e.middleware.size}")
+  assertEq(
+    listing(block),
+    ["GET /health 0", "GET /metrics 0", "GET /api/items 1", "PUT /api/items/:id 1", "GET /api/users/:id 1"]
+  )
+  assertEq(listing(built), listing(block))
+
+@test("the label of an unmatched request is chosen where the `Metrics` is made")
+unmatchedChosen()
+  val m = Metrics(unmatched = "none")
+  val app = router
+    use(m.middleware)
+    get("/a", named("a"))
+  val table = compiled(app)
+  _ = table.handle(http.ServerRequest("GET", "/b"))
+  _ = table.handle(http.ServerRequest("POST", "/a"))
+  assertEq(m.unmatched, "none")
+  assertEq(
+    totals(m),
+    [
+      "http_requests_total{method=\"GET\",route=\"none\",status=\"4xx\"} 1",
+      "http_requests_total{method=\"POST\",route=\"none\",status=\"4xx\"} 1"
+    ]
+  )
+
+@test("the middleware in the root router counts every request, the exposition's own among them")
+rootCovers()
+  val m = Metrics()
+  val app = router
+    use(m.middleware)
+    get("/metrics", m.handler)
+    get("/a", named("a"))
+  val table = compiled(app)
+  _ = table.handle(http.ServerRequest("GET", "/a"))
+  _ = table.handle(http.ServerRequest("GET", "/b"))
+  val shown = table.handle(http.ServerRequest("GET", "/metrics"))
+  assertEq(
+    linesOf(shown.text, "http_requests_total{"),
+    [
+      "http_requests_total{method=\"GET\",route=\"/a\",status=\"2xx\"} 1",
+      "http_requests_total{method=\"GET\",route=\"unmatched\",status=\"4xx\"} 1"
+    ]
+  )
+  assertEq(linesOf(shown.text, "http_requests_in_flight "), ["http_requests_in_flight 1"])
+  assertEq(
+    totals(m),
+    [
+      "http_requests_total{method=\"GET\",route=\"/a\",status=\"2xx\"} 1",
+      "http_requests_total{method=\"GET\",route=\"/metrics\",status=\"2xx\"} 1",
+      "http_requests_total{method=\"GET\",route=\"unmatched\",status=\"4xx\"} 1"
+    ]
+  )
+
+@test("a middleware wrapped around the whole table runs before routing, so it sees no route")
+wrappedOutside()
+  val m = Metrics()
+  val app = router
+    get("/a", named("a"))
+  val outer = m.middleware(compiled(app).handle)
+  _ = outer(http.ServerRequest("GET", "/a"))
+  _ = outer(http.ServerRequest("GET", "/b"))
+  _ = outer(http.ServerRequest("POST", "/a"))
+  assertEq(
+    totals(m),
+    [
+      "http_requests_total{method=\"GET\",route=\"unmatched\",status=\"2xx\"} 1",
+      "http_requests_total{method=\"GET\",route=\"unmatched\",status=\"4xx\"} 1",
+      "http_requests_total{method=\"POST\",route=\"unmatched\",status=\"4xx\"} 1"
+    ]
+  )
+
+@test("a router mounted at `/` counts its routes and their `405`, but a `404` runs only the parent's middleware")
+mountedAtRoot()
+  val m = Metrics()
+  val inner = router
+    use(m.middleware)
+    put("/items/:id", named("put item"))
+  val uncovered = router
+    get("/health", named("health"))
+    mount("/", inner)
+  val table = compiled(uncovered)
+  _ = table.handle(http.ServerRequest("PUT", "/items/7"))
+  _ = table.handle(http.ServerRequest("GET", "/items/7"))
+  _ = table.handle(http.ServerRequest("GET", "/nothing"))
+  assertEq(
+    totals(m),
+    [
+      "http_requests_total{method=\"GET\",route=\"unmatched\",status=\"4xx\"} 1",
+      "http_requests_total{method=\"PUT\",route=\"/items/:id\",status=\"2xx\"} 1"
+    ]
+  )
+  val whole = Metrics()
+  val covering = router
+    use(whole.middleware)
+    get("/health", named("health"))
+    mount("/", router().put("/items/:id", named("put item")))
+  _ = compiled(covering).handle(http.ServerRequest("GET", "/nothing"))
+  assertEq(totals(whole), ["http_requests_total{method=\"GET\",route=\"unmatched\",status=\"4xx\"} 1"])
+
+@test("the module is imported beside `avin.metrics`, a registry of the program's own shared with it")
+besideTheRegistry()
+  val r = metrics.Registry()
+  val jobs = r.counter("jobs_total", "Jobs run.")
+  val m = Metrics(registry = r)
+  jobs.inc()
+  m.observe("GET", "/a", 200, millis(1))
+  assertEq(m.registry.names.contains("jobs_total"), true)
+  assertEq(MetricsContentType, metrics.TextContentType)
+
+@test("through a server: requests counted by route, the exposition read back over the wire")
+throughServer()
+  val m = Metrics()
+  val table = compiled(blockApp(m))
+  val server = http.serve("127.0.0.1", 0, table.handle).ok.get
+  defer server.shutdown()
+  val base = s"http://127.0.0.1:${server.port()}"
+  assertEq(http.get(base + "/api/users/42").ok.get.text, "user")
+  assertEq(http.get(base + "/api/users/43").ok.get.text, "user")
+  assertEq(http.get(base + "/api/nothing").ok.get.status, 404)
+  assertEq(http.get(base + "/nothing").ok.get.status, 404)
+  val shown = http.get(base + "/metrics").ok.get
+  assertEq(s"${shown.status} ${shown.header("Content-Type")}", s"200 Some($MetricsContentType)")
+  assertEq(
+    linesOf(shown.text, "http_requests_total{"),
+    [
+      "http_requests_total{method=\"GET\",route=\"/api/users/:id\",status=\"2xx\"} 2",
+      "http_requests_total{method=\"GET\",route=\"unmatched\",status=\"4xx\"} 1"
+    ]
+  )
+  assertEq(
+    linesOf(shown.text, "http_request_duration_seconds_count{"),
+    [
+      "http_request_duration_seconds_count{method=\"GET\",route=\"/api/users/:id\"} 2",
+      "http_request_duration_seconds_count{method=\"GET\",route=\"unmatched\"} 1"
+    ]
+  )
