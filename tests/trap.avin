@@ -1,0 +1,65 @@
+module tests
+
+// A handler that traps under a served request: the engine answers `500` and closes that connection
+// alone, and the server goes on answering. What the middleware records of the trapped request, and
+// what a `defer` written in a middleware sees, are read after.
+import avin.net.http
+import avin.net.http.{Handler, Response, ServerRequest}
+import avin.threads.Atomic
+import dev.turbineserver.metrics.Metrics
+import dev.turbineserver.turbine.{get, router, use, Middleware, RouteTable}
+
+// A middleware counting requests in and, by a `defer`, out.
+class Entries(): Sendable
+  val inside = Atomic(0)
+  middleware -> Middleware = next -> request -> entered(next, request)
+  private entered(next: Handler, request: ServerRequest) -> Response
+    _ = inside.add(1)
+    defer
+      _ = inside.add(-1)
+    next(request)
+
+// A table counted by `m` and `e`, whose `/boom` traps and `/fine` answers `200`.
+trapping(m: Metrics, e: Entries) -> RouteTable
+  val app = router
+    use(m.middleware)
+    use(e.middleware)
+    get("/boom", _ -> fail("boom"))
+    get("/fine", _ -> Response.text(200, "fine"))
+  compiled(app)
+
+@test("after a trapped request the server answers the next one, which the middleware counts")
+answersAfterTrap()
+  val m = Metrics()
+  val server = http.serve("127.0.0.1", 0, trapping(m, Entries()).handle).ok.get
+  defer server.shutdown()
+  val base = s"http://127.0.0.1:${server.port()}"
+  assertEq(http.get(base + "/boom").ok.get.status, 500)
+  assertEq(http.get(base + "/fine").ok.get.text, "fine")
+  assertEq(
+    linesOf(m.render, "http_requests_total{method=\"GET\",route=\"/fine\""),
+    ["http_requests_total{method=\"GET\",route=\"/fine\",status=\"2xx\"} 1"]
+  )
+
+@test(
+    "a trapped request leaves the in-flight gauge at zero and is counted as `5xx`",
+    ignore: "a trap runs no deferred statement and cannot be observed by a middleware; see the report"
+)
+trappedCounted()
+  // TODO: un-ignore when a middleware can learn that the handler it covers trapped.
+  val m = Metrics()
+  val e = Entries()
+  val server = http.serve("127.0.0.1", 0, trapping(m, e).handle).ok.get
+  defer server.shutdown()
+  val base = s"http://127.0.0.1:${server.port()}"
+  assertEq(http.get(base + "/boom").ok.get.status, 500)
+  assertEq(http.get(base + "/fine").ok.get.text, "fine")
+  assertEq(m.inFlight, long(0))
+  assertEq(e.inside.load(), 0)
+  assertEq(
+    linesOf(m.render, "http_requests_total{"),
+    [
+      "http_requests_total{method=\"GET\",route=\"/boom\",status=\"5xx\"} 1",
+      "http_requests_total{method=\"GET\",route=\"/fine\",status=\"2xx\"} 1"
+    ]
+  )

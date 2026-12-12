@@ -57,7 +57,8 @@ methodLabel(method: string) -> string = method match
 // which the route table answers `404` or `405` through the middleware covering it, has the route
 // `unmatched`. The time is read from `clock` before and after the handler. Each family holds at most
 // `maxSeries` series, as `avin.metrics` guards them. Making two `Metrics` in one registry traps, as
-// making any name twice does.
+// making any name twice does. A handler that traps ends the middleware's call with it, so its
+// request is not counted and stays in flight; the server answers it `500` outside the middleware.
 class Metrics(
     val buckets: Vector[Duration] = defaultBuckets,
     private val clock: @sendable () -> Duration = monotonic,
