@@ -94,6 +94,7 @@ shares its parent's prefix, and a `404` there runs only the middleware the two s
 `404`, `use(requests.middleware)` in the root router. Wrapping the table's `handle` in the middleware
 instead counts every request as `unmatched`, since it runs before any route is matched.
 
-A handler that traps is answered `500` by the server, outside the middleware, which never returns: that
-request is not counted, and `http_requests_in_flight` stays one higher for it. The server's own
-`ServerMetrics`, given to `serve`, counts such a request as `500`.
+A handler that traps is answered `500` by the server, outside the middleware, which never returns. The
+middleware registers a failure observer on each request, which the server tells: the request is counted
+as `5xx` under the route it matched, and leaves `http_requests_in_flight`, as any other. With nested
+routers each using the middleware, each counts the trapped request it covers.

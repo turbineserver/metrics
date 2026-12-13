@@ -7,6 +7,7 @@ module dev.turbineserver.metrics
 
 import avin.metrics.{Counter, Gauge, Histogram, Registry, TextContentType, defaultMaxSeries}
 import avin.net.http.{Handler, Response, ServerRequest}
+import avin.threads.Atomic
 import avin.time.{Duration, millis, monotonic, seconds}
 import dev.turbineserver.turbine.Middleware
 
@@ -57,8 +58,9 @@ methodLabel(method: string) -> string = method match
 // which the route table answers `404` or `405` through the middleware covering it, has the route
 // `unmatched`. The time is read from `clock` before and after the handler. Each family holds at most
 // `maxSeries` series, as `avin.metrics` guards them. Making two `Metrics` in one registry traps, as
-// making any name twice does. A handler that traps ends the middleware's call with it, so its
-// request is not counted and stays in flight; the server answers it `500` outside the middleware.
+// making any name twice does. A handler that traps ends the middleware's call with it, and
+// the server tells the middleware's failure observer: the request is counted with the status the
+// server answers, `500`, under the route it matched, and leaves the in-flight gauge.
 class Metrics(
     val buckets: Vector[Duration] = defaultBuckets,
     private val clock: @sendable () -> Duration = monotonic,
@@ -93,10 +95,18 @@ class Metrics(
   private measured(next: Handler, request: ServerRequest) -> Response
     active.inc()
     val start = clock()
+    val settled = Atomic(false)
+    val method = request.method
+    val route = request.route.getOrElse(unmatched)
+    request.onFailed((failure, answer) ->
+      if settled.compareAndSet(false, true) then
+        active.dec()
+        observe(method, route, answer.status, clock() - start)
+      answer)
     val response = next(request)
-    val took = clock() - start
-    active.dec()
-    observe(request.method, request.route.getOrElse(unmatched), response.status, took)
+    if settled.compareAndSet(false, true) then
+      active.dec()
+      observe(method, route, response.status, clock() - start)
     response
 
   // Counts one request of `method` to the route `route`, answered `status` after `took`: what the

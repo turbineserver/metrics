@@ -5,19 +5,24 @@ module tests
 // what a `defer` written in a middleware sees, are read after.
 import avin.net.http
 import avin.net.http.{Handler, Response, ServerRequest}
-import avin.threads.Atomic
+import avin.threads.{Atomic, Channel, spawn}
 import dev.turbineserver.metrics.Metrics
-import dev.turbineserver.turbine.{get, router, use, Middleware, RouteTable}
+import dev.turbineserver.turbine.{get, router, scope, use, Middleware, RouteTable}
 
-// A middleware counting requests in and, by a `defer`, out.
+// A middleware counting requests in and, by a `defer`, out: a trap runs no deferred statement, so it
+// also leaves through a failure observer.
 class Entries(): Sendable
   val inside = Atomic(0)
   middleware -> Middleware = next -> request -> entered(next, request)
   private entered(next: Handler, request: ServerRequest) -> Response
-    _ = inside.add(1)
-    defer
-      _ = inside.add(-1)
-    next(request)
+    val count = inside
+    _ = count.add(1)
+    request.onFailed((failure, response) ->
+      _ = count.add(-1)
+      response)
+    val response = next(request)
+    _ = count.add(-1)
+    response
 
 // A table counted by `m` and `e`, whose `/boom` traps and `/fine` answers `200`.
 trapping(m: Metrics, e: Entries) -> RouteTable
@@ -41,12 +46,8 @@ answersAfterTrap()
     ["http_requests_total{method=\"GET\",route=\"/fine\",status=\"2xx\"} 1"]
   )
 
-@test(
-    "a trapped request leaves the in-flight gauge at zero and is counted as `5xx`",
-    ignore: "a trap runs no deferred statement and cannot be observed by a middleware; see the report"
-)
+@test("a trapped request is counted as `5xx` under its route and leaves the in-flight gauge")
 trappedCounted()
-  // TODO: un-ignore when a middleware can learn that the handler it covers trapped.
   val m = Metrics()
   val e = Entries()
   val server = http.serve("127.0.0.1", 0, trapping(m, e).handle).ok.get
@@ -61,5 +62,118 @@ trappedCounted()
     [
       "http_requests_total{method=\"GET\",route=\"/boom\",status=\"5xx\"} 1",
       "http_requests_total{method=\"GET\",route=\"/fine\",status=\"2xx\"} 1"
+    ]
+  )
+  assertEq(
+    linesOf(m.render, "http_request_duration_seconds_count{"),
+    [
+      "http_request_duration_seconds_count{method=\"GET\",route=\"/boom\"} 1",
+      "http_request_duration_seconds_count{method=\"GET\",route=\"/fine\"} 1"
+    ]
+  )
+
+@test("a trap after a normal request on the same route adds one `5xx` beside the `2xx`")
+trapAfterNormal()
+  val m = Metrics()
+  val app = router
+    use(m.middleware)
+    get("/maybe/:what", r -> if r.params("what") == "boom" then fail("boom") else Response.text(200, "fine"))
+  val server = http.serve("127.0.0.1", 0, compiled(app).handle).ok.get
+  defer server.shutdown()
+  val base = s"http://127.0.0.1:${server.port()}"
+  assertEq(http.get(base + "/maybe/ok").ok.get.status, 200)
+  assertEq(http.get(base + "/maybe/boom").ok.get.status, 500)
+  assertEq(http.get(base + "/maybe/ok").ok.get.status, 200)
+  assertEq(m.inFlight, long(0))
+  assertEq(
+    linesOf(m.render, "http_requests_total{"),
+    [
+      "http_requests_total{method=\"GET\",route=\"/maybe/:what\",status=\"2xx\"} 2",
+      "http_requests_total{method=\"GET\",route=\"/maybe/:what\",status=\"5xx\"} 1"
+    ]
+  )
+
+@test("a trap under a mount is counted under the full pattern, mount prefix included")
+trapUnderMount()
+  val m = Metrics()
+  val app = router
+    scope("/api")
+      use(m.middleware)
+      get("/boom/:id", _ -> fail("boom"))
+  val server = http.serve("127.0.0.1", 0, compiled(app).handle).ok.get
+  defer server.shutdown()
+  val base = s"http://127.0.0.1:${server.port()}"
+  assertEq(http.get(base + "/api/boom/7").ok.get.status, 500)
+  assertEq(m.inFlight, long(0))
+  assertEq(
+    linesOf(m.render, "http_requests_total{"),
+    ["http_requests_total{method=\"GET\",route=\"/api/boom/:id\",status=\"5xx\"} 1"]
+  )
+
+@test("nested routers each using the middleware each count the trapped request once")
+trapNested()
+  val outer = Metrics()
+  val inner = Metrics()
+  val app = router
+    use(outer.middleware)
+    scope("/api")
+      use(inner.middleware)
+      get("/boom", _ -> fail("boom"))
+      get("/fine", _ -> Response.text(200, "fine"))
+    get("/top", _ -> Response.text(200, "top"))
+  val server = http.serve("127.0.0.1", 0, compiled(app).handle).ok.get
+  defer server.shutdown()
+  val base = s"http://127.0.0.1:${server.port()}"
+  assertEq(http.get(base + "/api/boom").ok.get.status, 500)
+  assertEq(http.get(base + "/api/fine").ok.get.status, 200)
+  assertEq(http.get(base + "/top").ok.get.status, 200)
+  assertEq(outer.inFlight, long(0))
+  assertEq(inner.inFlight, long(0))
+  assertEq(
+    linesOf(outer.render, "http_requests_total{"),
+    [
+      "http_requests_total{method=\"GET\",route=\"/api/boom\",status=\"5xx\"} 1",
+      "http_requests_total{method=\"GET\",route=\"/api/fine\",status=\"2xx\"} 1",
+      "http_requests_total{method=\"GET\",route=\"/top\",status=\"2xx\"} 1"
+    ]
+  )
+  assertEq(
+    linesOf(inner.render, "http_requests_total{"),
+    [
+      "http_requests_total{method=\"GET\",route=\"/api/boom\",status=\"5xx\"} 1",
+      "http_requests_total{method=\"GET\",route=\"/api/fine\",status=\"2xx\"} 1"
+    ]
+  )
+
+@test("a trap while other requests are held leaves the gauge at the number held, then at zero")
+trapAmongHeld()
+  val m = Metrics()
+  val hold = Channel[unit](0)
+  val entered = Channel[unit](2)
+  val app = router
+    use(m.middleware)
+    get("/held", _ ->
+      entered.send(())
+      _ = hold.receive()
+      Response.text(200, "held"))
+    get("/boom", _ -> fail("boom"))
+  val server = http.serve("127.0.0.1", 0, compiled(app).handle).ok.get
+  defer server.shutdown()
+  val base = s"http://127.0.0.1:${server.port()}"
+  val waiting = Vector.tabulate(2, i -> spawn(() -> http.get(base + "/held").ok.get.status))
+  for _ in 0 ..< 2
+    _ = entered.receive()
+  assertEq(m.inFlight, long(2))
+  assertEq(http.get(base + "/boom").ok.get.status, 500)
+  assertEq(m.inFlight, long(2))
+  for _ in 0 ..< 2
+    hold.send(())
+  assertEq(waiting.map(t -> t.join()), [200, 200])
+  assertEq(m.inFlight, long(0))
+  assertEq(
+    linesOf(m.render, "http_requests_total{"),
+    [
+      "http_requests_total{method=\"GET\",route=\"/boom\",status=\"5xx\"} 1",
+      "http_requests_total{method=\"GET\",route=\"/held\",status=\"2xx\"} 2"
     ]
   )
