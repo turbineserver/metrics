@@ -185,7 +185,7 @@ bucketsChosen()
       + "\n",
   )
   assertEq(
-    Metrics().buckets.toString(),
+    Metrics().buckets.toString,
     "[5ms, 10ms, 25ms, 50ms, 100ms, 250ms, 500ms, 1s, 2.5s, 5s, 10s]",
   )
   assertEq(Metrics().buckets, defaultBuckets)
@@ -250,7 +250,7 @@ sharedByThreads()
   val workers = Vector.tabulate(8, w -> spawn(() ->
     for i in 0..<250
       val p = paths(i rem 4)
-      _ = busy.handle(ServerRequest(if p == "/c/made/" then "POST" else "GET", p + i.toString()))
+      _ = busy.handle(ServerRequest(if p == "/c/made/" then "POST" else "GET", p + i.toString))
     ()))
   for w in workers
     w.join()

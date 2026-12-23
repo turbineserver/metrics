@@ -7,7 +7,7 @@ library, which may hold the program's own counters, gauges and histograms beside
 
 ```hocon
 dependencies {
-  metrics { git = "github.com/turbineserver/metrics", version = "0.0.4" }
+  metrics { git = "github.com/turbineserver/metrics", version = "0.0.5" }
 }
 ```
 

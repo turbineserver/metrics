@@ -13,7 +13,7 @@ class Stepped(): Sendable
   val now = Atomic(long(0))
   clock -> @sendable () -> Duration = () -> Duration(now.load())
   take(r: ServerRequest) -> Response
-    _ = now.add(r.segments(r.segments.length - 1).toLong())
+    _ = now.add(r.segments(r.segments.length - 1).toLong)
     Response.text(if r.path.contains("/fail/") then 503 else 200, "ok")
 
 // The table `r` compiles to, trapping where it does not compile.
