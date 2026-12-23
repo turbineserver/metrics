@@ -35,8 +35,8 @@ builtApp(m: Metrics) -> Router = router()
     "/api",
     router().use(m.middleware).get("/items", named("items")).put("/items/:id", named("put item")).mount(
       "/users",
-      router().get("/:id", named("user"))
-    )
+      router().get("/:id", named("user")),
+    ),
   )
 
 // The `http_requests_total` series of `m`.
@@ -65,27 +65,38 @@ countsOf(app: (Metrics) -> Router)
       "http_requests_total{method=\"GET\",route=\"/api/users/:id\",status=\"2xx\"} 1",
       "http_requests_total{method=\"GET\",route=\"unmatched\",status=\"4xx\"} 2",
       "http_requests_total{method=\"HEAD\",route=\"/api/items\",status=\"2xx\"} 1",
-      "http_requests_total{method=\"PUT\",route=\"/api/items/:id\",status=\"2xx\"} 4"
-    ]
+      "http_requests_total{method=\"PUT\",route=\"/api/items/:id\",status=\"2xx\"} 4",
+    ],
   )
   assertEq(m.inFlight, long(0))
 
-@test("requests labelled by the matched pattern, the table's `404` and `405` as `unmatched`, in the block form")
+@test(
+  "requests labelled by the matched pattern, the table's `404` and `405` as `unmatched`, in the block form"
+)
 blockCounts()
   countsOf(blockApp)
 
-@test("requests labelled by the matched pattern, the table's `404` and `405` as `unmatched`, in the builder form")
+@test(
+  "requests labelled by the matched pattern, the table's `404` and `405` as `unmatched`, in the builder form"
+)
 builtCounts()
   countsOf(builtApp)
 
-@test("the block form and the builder form list the same routes, the `/api` ones covered by one middleware")
+@test(
+  "the block form and the builder form list the same routes, the `/api` ones covered by one middleware"
+)
 sameEndpoints()
   val block = compiled(blockApp(Metrics()))
   val built = compiled(builtApp(Metrics()))
-  val listing = (t: RouteTable) -> t.endpoints.map(e -> s"${e.method} ${e.pattern} ${e.middleware.size}")
+  val listing = (t: RouteTable) -> t.endpoints.map(
+    e -> s"${e.method} ${e.pattern} ${e.middleware.size}"
+  )
   assertEq(
     listing(block),
-    ["GET /health 0", "GET /metrics 0", "GET /api/items 1", "PUT /api/items/:id 1", "GET /api/users/:id 1"]
+    [
+      "GET /health 0", "GET /metrics 0", "GET /api/items 1", "PUT /api/items/:id 1",
+      "GET /api/users/:id 1"
+    ],
   )
   assertEq(listing(built), listing(block))
 
@@ -103,8 +114,8 @@ unmatchedChosen()
     totals(m),
     [
       "http_requests_total{method=\"GET\",route=\"none\",status=\"4xx\"} 1",
-      "http_requests_total{method=\"POST\",route=\"none\",status=\"4xx\"} 1"
-    ]
+      "http_requests_total{method=\"POST\",route=\"none\",status=\"4xx\"} 1",
+    ],
   )
 
 @test("the middleware in the root router counts every request, the exposition's own among them")
@@ -122,8 +133,8 @@ rootCovers()
     linesOf(shown.text, "http_requests_total{"),
     [
       "http_requests_total{method=\"GET\",route=\"/a\",status=\"2xx\"} 1",
-      "http_requests_total{method=\"GET\",route=\"unmatched\",status=\"4xx\"} 1"
-    ]
+      "http_requests_total{method=\"GET\",route=\"unmatched\",status=\"4xx\"} 1",
+    ],
   )
   assertEq(linesOf(shown.text, "http_requests_in_flight "), ["http_requests_in_flight 1"])
   assertEq(
@@ -131,8 +142,8 @@ rootCovers()
     [
       "http_requests_total{method=\"GET\",route=\"/a\",status=\"2xx\"} 1",
       "http_requests_total{method=\"GET\",route=\"/metrics\",status=\"2xx\"} 1",
-      "http_requests_total{method=\"GET\",route=\"unmatched\",status=\"4xx\"} 1"
-    ]
+      "http_requests_total{method=\"GET\",route=\"unmatched\",status=\"4xx\"} 1",
+    ],
   )
 
 @test("a middleware wrapped around the whole table runs before routing, so it sees no route")
@@ -149,11 +160,13 @@ wrappedOutside()
     [
       "http_requests_total{method=\"GET\",route=\"unmatched\",status=\"2xx\"} 1",
       "http_requests_total{method=\"GET\",route=\"unmatched\",status=\"4xx\"} 1",
-      "http_requests_total{method=\"POST\",route=\"unmatched\",status=\"4xx\"} 1"
-    ]
+      "http_requests_total{method=\"POST\",route=\"unmatched\",status=\"4xx\"} 1",
+    ],
   )
 
-@test("a router mounted at `/` counts its routes and their `405`, but a `404` runs only the parent's middleware")
+@test(
+  "a router mounted at `/` counts its routes and their `405`, but a `404` runs only the parent's middleware"
+)
 mountedAtRoot()
   val m = Metrics()
   val inner = router
@@ -170,8 +183,8 @@ mountedAtRoot()
     totals(m),
     [
       "http_requests_total{method=\"GET\",route=\"unmatched\",status=\"4xx\"} 1",
-      "http_requests_total{method=\"PUT\",route=\"/items/:id\",status=\"2xx\"} 1"
-    ]
+      "http_requests_total{method=\"PUT\",route=\"/items/:id\",status=\"2xx\"} 1",
+    ],
   )
   val whole = Metrics()
   val covering = router
@@ -179,9 +192,14 @@ mountedAtRoot()
     get("/health", named("health"))
     mount("/", router().put("/items/:id", named("put item")))
   _ = compiled(covering).handle(http.ServerRequest("GET", "/nothing"))
-  assertEq(totals(whole), ["http_requests_total{method=\"GET\",route=\"unmatched\",status=\"4xx\"} 1"])
+  assertEq(
+    totals(whole),
+    ["http_requests_total{method=\"GET\",route=\"unmatched\",status=\"4xx\"} 1"],
+  )
 
-@test("the module is imported beside `avin.metrics`, a registry of the program's own shared with it")
+@test(
+  "the module is imported beside `avin.metrics`, a registry of the program's own shared with it"
+)
 besideTheRegistry()
   val r = metrics.Registry()
   val jobs = r.counter("jobs_total", "Jobs run.")
@@ -208,13 +226,13 @@ throughServer()
     linesOf(shown.text, "http_requests_total{"),
     [
       "http_requests_total{method=\"GET\",route=\"/api/users/:id\",status=\"2xx\"} 2",
-      "http_requests_total{method=\"GET\",route=\"unmatched\",status=\"4xx\"} 1"
-    ]
+      "http_requests_total{method=\"GET\",route=\"unmatched\",status=\"4xx\"} 1",
+    ],
   )
   assertEq(
     linesOf(shown.text, "http_request_duration_seconds_count{"),
     [
       "http_request_duration_seconds_count{method=\"GET\",route=\"/api/users/:id\"} 2",
-      "http_request_duration_seconds_count{method=\"GET\",route=\"unmatched\"} 1"
-    ]
+      "http_request_duration_seconds_count{method=\"GET\",route=\"unmatched\"} 1",
+    ],
   )

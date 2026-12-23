@@ -22,4 +22,7 @@ compiled(r: Router) -> RouteTable = r.compile() match
   Err(problems) -> fail(s"the router does not compile: ${problems.mkString("; ")}")
 
 // The lines of `text` beginning with `prefix`, in order.
-linesOf(text: string, prefix: string) -> Vector[string] = text.split("\n").filter(l -> l.startsWith(prefix))
+linesOf(
+    text: string,
+    prefix: string,
+) -> Vector[string] = text.split("\n").filter(l -> l.startsWith(prefix))

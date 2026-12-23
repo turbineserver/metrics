@@ -43,7 +43,7 @@ answersAfterTrap()
   assertEq(http.get(base + "/fine").ok.get.text, "fine")
   assertEq(
     linesOf(m.render, "http_requests_total{method=\"GET\",route=\"/fine\""),
-    ["http_requests_total{method=\"GET\",route=\"/fine\",status=\"2xx\"} 1"]
+    ["http_requests_total{method=\"GET\",route=\"/fine\",status=\"2xx\"} 1"],
   )
 
 @test("a trapped request is counted as `5xx` under its route and leaves the in-flight gauge")
@@ -61,15 +61,15 @@ trappedCounted()
     linesOf(m.render, "http_requests_total{"),
     [
       "http_requests_total{method=\"GET\",route=\"/boom\",status=\"5xx\"} 1",
-      "http_requests_total{method=\"GET\",route=\"/fine\",status=\"2xx\"} 1"
-    ]
+      "http_requests_total{method=\"GET\",route=\"/fine\",status=\"2xx\"} 1",
+    ],
   )
   assertEq(
     linesOf(m.render, "http_request_duration_seconds_count{"),
     [
       "http_request_duration_seconds_count{method=\"GET\",route=\"/boom\"} 1",
-      "http_request_duration_seconds_count{method=\"GET\",route=\"/fine\"} 1"
-    ]
+      "http_request_duration_seconds_count{method=\"GET\",route=\"/fine\"} 1",
+    ],
   )
 
 @test("a trap after a normal request on the same route adds one `5xx` beside the `2xx`")
@@ -77,7 +77,10 @@ trapAfterNormal()
   val m = Metrics()
   val app = router
     use(m.middleware)
-    get("/maybe/:what", r -> if r.path.endsWith("/boom") then fail("boom") else Response.text(200, "fine"))
+    get(
+      "/maybe/:what",
+      r -> if r.path.endsWith("/boom") then fail("boom") else Response.text(200, "fine"),
+    )
   val server = http.serve("127.0.0.1", 0, compiled(app).handle).ok.get
   defer server.shutdown()
   val base = s"http://127.0.0.1:${server.port()}"
@@ -89,8 +92,8 @@ trapAfterNormal()
     linesOf(m.render, "http_requests_total{"),
     [
       "http_requests_total{method=\"GET\",route=\"/maybe/:what\",status=\"2xx\"} 2",
-      "http_requests_total{method=\"GET\",route=\"/maybe/:what\",status=\"5xx\"} 1"
-    ]
+      "http_requests_total{method=\"GET\",route=\"/maybe/:what\",status=\"5xx\"} 1",
+    ],
   )
 
 @test("a trap under a mount is counted under the full pattern, mount prefix included")
@@ -107,7 +110,7 @@ trapUnderMount()
   assertEq(m.inFlight, long(0))
   assertEq(
     linesOf(m.render, "http_requests_total{"),
-    ["http_requests_total{method=\"GET\",route=\"/api/boom/:id\",status=\"5xx\"} 1"]
+    ["http_requests_total{method=\"GET\",route=\"/api/boom/:id\",status=\"5xx\"} 1"],
   )
 
 @test("nested routers each using the middleware each count the trapped request once")
@@ -134,15 +137,15 @@ trapNested()
     [
       "http_requests_total{method=\"GET\",route=\"/api/boom\",status=\"5xx\"} 1",
       "http_requests_total{method=\"GET\",route=\"/api/fine\",status=\"2xx\"} 1",
-      "http_requests_total{method=\"GET\",route=\"/top\",status=\"2xx\"} 1"
-    ]
+      "http_requests_total{method=\"GET\",route=\"/top\",status=\"2xx\"} 1",
+    ],
   )
   assertEq(
     linesOf(inner.render, "http_requests_total{"),
     [
       "http_requests_total{method=\"GET\",route=\"/api/boom\",status=\"5xx\"} 1",
-      "http_requests_total{method=\"GET\",route=\"/api/fine\",status=\"2xx\"} 1"
-    ]
+      "http_requests_total{method=\"GET\",route=\"/api/fine\",status=\"2xx\"} 1",
+    ],
   )
 
 @test("a trap while other requests are held leaves the gauge at the number held, then at zero")
@@ -161,12 +164,12 @@ trapAmongHeld()
   defer server.shutdown()
   val base = s"http://127.0.0.1:${server.port()}"
   val waiting = Vector.tabulate(2, i -> spawn(() -> http.get(base + "/held").ok.get.status))
-  for _ in 0 ..< 2
+  for _ in 0..<2
     _ = entered.receive()
   assertEq(m.inFlight, long(2))
   assertEq(http.get(base + "/boom").ok.get.status, 500)
   assertEq(m.inFlight, long(2))
-  for _ in 0 ..< 2
+  for _ in 0..<2
     hold.send(())
   assertEq(waiting.map(t -> t.join()), [200, 200])
   assertEq(m.inFlight, long(0))
@@ -174,6 +177,6 @@ trapAmongHeld()
     linesOf(m.render, "http_requests_total{"),
     [
       "http_requests_total{method=\"GET\",route=\"/boom\",status=\"5xx\"} 1",
-      "http_requests_total{method=\"GET\",route=\"/held\",status=\"2xx\"} 2"
-    ]
+      "http_requests_total{method=\"GET\",route=\"/held\",status=\"2xx\"} 2",
+    ],
   )

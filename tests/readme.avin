@@ -25,11 +25,17 @@ readmeApp(requests: Metrics) -> Router = router
 // The README's builder-form app, counted by `requests`.
 readmeBuiltApp(requests: Metrics) -> Router = router()
   .get("/metrics", requests.handler)
-  .mount("/api", router().use(requests.middleware).get("/users/:id", readmeUser).put("/users/:id", readmeSaveUser))
+  .mount(
+    "/api",
+    router().use(requests.middleware).get("/users/:id", readmeUser).put(
+      "/users/:id",
+      readmeSaveUser,
+    ),
+  )
 
 val readmeShown = [
   "http_requests_total{method=\"GET\",route=\"/api/users/:id\",status=\"2xx\"} 2",
-  "http_requests_total{method=\"GET\",route=\"unmatched\",status=\"4xx\"} 1"
+  "http_requests_total{method=\"GET\",route=\"unmatched\",status=\"4xx\"} 1",
 ]
 
 // The README's claims about the example, against the table of `app`.
@@ -46,8 +52,8 @@ readmeAnswers(app: (Metrics) -> Router)
     [
       "# TYPE http_requests_total counter",
       "# TYPE http_request_duration_seconds histogram",
-      "# TYPE http_requests_in_flight gauge"
-    ]
+      "# TYPE http_requests_in_flight gauge",
+    ],
   )
   assertEq(table.handle(ServerRequest("PUT", "/api/users/7")).text, "saved 7")
   assertEq(table.handle(ServerRequest("HEAD", "/api/users/7")).status, 200)
@@ -59,8 +65,8 @@ readmeAnswers(app: (Metrics) -> Router)
       "http_requests_total{method=\"GET\",route=\"unmatched\",status=\"4xx\"} 1",
       "http_requests_total{method=\"HEAD\",route=\"/api/users/:id\",status=\"2xx\"} 1",
       "http_requests_total{method=\"PUT\",route=\"/api/users/:id\",status=\"2xx\"} 1",
-      "http_requests_total{method=\"_other\",route=\"unmatched\",status=\"4xx\"} 1"
-    ]
+      "http_requests_total{method=\"_other\",route=\"unmatched\",status=\"4xx\"} 1",
+    ],
   )
 
 @test("the README's example served: its exposition answers the lines the README shows")
@@ -100,12 +106,12 @@ readmeOptions()
     linesOf(requests.render, "http_requests_total{"),
     [
       "http_requests_total{method=\"GET\",route=\"/wait/:t\",status=\"2xx\"} 1",
-      "http_requests_total{method=\"_overflow\",route=\"_overflow\",status=\"_overflow\"} 1"
-    ]
+      "http_requests_total{method=\"_overflow\",route=\"_overflow\",status=\"_overflow\"} 1",
+    ],
   )
   assertEq(
     linesOf(requests.render, "http_request_duration_seconds_sum{method=\"GET\""),
-    ["http_request_duration_seconds_sum{method=\"GET\",route=\"/wait/:t\"} 0.002"]
+    ["http_request_duration_seconds_sum{method=\"GET\",route=\"/wait/:t\"} 0.002"],
   )
   assertEq(linesOf(requests.render, "jobs_total "), ["jobs_total 1"])
   assertEq(requests.inFlight, long(0))
@@ -116,7 +122,10 @@ readmeHandler()
   val r = Registry()
   r.gauge("queue_depth", "Jobs waiting.").set(3)
   val shown = metricsHandler(r)(ServerRequest("GET", "/metrics"))
-  assertEq(s"${shown.status} ${shown.header("Content-Type") == Some(MetricsContentType)}", "200 true")
+  assertEq(
+    s"${shown.status} ${shown.header("Content-Type") == Some(MetricsContentType)}",
+    "200 true",
+  )
   assertEq(linesOf(shown.text, "queue_depth "), ["queue_depth 3"])
 
 @test(should_trap: "each is above zero")
@@ -129,7 +138,9 @@ readmeTwiceTrap()
   _ = Metrics(registry = r)
   _ = Metrics(registry = r)
 
-@test("the README's scoping rules: the root router counts every `404`, a wrapped table counts none by route")
+@test(
+  "the README's scoping rules: the root router counts every `404`, a wrapped table counts none by route"
+)
 readmeScoping()
   val partial = Metrics()
   val api = router().use(partial.middleware).get("/users/:id", readmeUser)
@@ -138,12 +149,12 @@ readmeScoping()
   _ = partly.handle(ServerRequest("GET", "/users/1"))
   assertEq(
     linesOf(partial.render, "http_requests_total{"),
-    ["http_requests_total{method=\"GET\",route=\"/users/:id\",status=\"2xx\"} 1"]
+    ["http_requests_total{method=\"GET\",route=\"/users/:id\",status=\"2xx\"} 1"],
   )
   val whole = Metrics()
   val covered = router().use(whole.middleware).get("/metrics", whole.handler).mount(
     "/",
-    router().get("/users/:id", readmeUser)
+    router().get("/users/:id", readmeUser),
   ).compile().ok.get
   _ = covered.handle(ServerRequest("GET", "/nothing"))
   _ = covered.handle(ServerRequest("GET", "/metrics"))
@@ -151,13 +162,13 @@ readmeScoping()
     linesOf(whole.render, "http_requests_total{"),
     [
       "http_requests_total{method=\"GET\",route=\"/metrics\",status=\"2xx\"} 1",
-      "http_requests_total{method=\"GET\",route=\"unmatched\",status=\"4xx\"} 1"
-    ]
+      "http_requests_total{method=\"GET\",route=\"unmatched\",status=\"4xx\"} 1",
+    ],
   )
   val outside = Metrics()
   val wrapped = outside.middleware(router().get("/users/:id", readmeUser).compile().ok.get.handle)
   _ = wrapped(ServerRequest("GET", "/users/1"))
   assertEq(
     linesOf(outside.render, "http_requests_total{"),
-    ["http_requests_total{method=\"GET\",route=\"unmatched\",status=\"2xx\"} 1"]
+    ["http_requests_total{method=\"GET\",route=\"unmatched\",status=\"2xx\"} 1"],
   )

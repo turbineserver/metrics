@@ -23,7 +23,7 @@ val defaultBuckets: Vector[Duration] = Vector(
   seconds(1),
   millis(2500),
   seconds(5),
-  seconds(10)
+  seconds(10),
 )
 
 // The route label of a request no route matched, unless a `Metrics` is given another: the requests
@@ -66,27 +66,29 @@ class Metrics(
     private val clock: @sendable () -> Duration = monotonic,
     val registry: Registry = Registry(),
     maxSeries: int = defaultMaxSeries,
-    val unmatched: string = UnmatchedRoute
+    val unmatched: string = UnmatchedRoute,
 ): Sendable
-  for i in 0 ..< buckets.length
+  for i in 0..<buckets.length
     if buckets(i).micros <= 0 then fail(s"a latency bucket of ${buckets(i)}: each is above zero")
-    if i > 0 && buckets(i) <= buckets(i - 1) then
+    if i > 0 and buckets(i) <= buckets(i - 1) then
       fail(s"the latency buckets ${buckets(i - 1)} and ${buckets(i)}: each is above the one before")
 
   private val requests: Counter = registry.counter(
     "http_requests_total",
     "Requests answered, by method, route and status class.",
     ["method", "route", "status"],
-    maxSeries
+    maxSeries,
   )
   private val latency: Histogram = registry.histogram(
     "http_request_duration_seconds",
     "Time taken to answer a request, by method and route.",
     ["method", "route"],
     buckets.map(b -> b.toSecondsReal),
-    maxSeries
+    maxSeries,
   )
-  private val active: Gauge = registry.gauge("http_requests_in_flight", "Requests being answered now.")
+  private val active: Gauge = registry.gauge(
+    "http_requests_in_flight", "Requests being answered now."
+  )
 
   // The middleware that counts and times each request it covers: in a router, every request under
   // the prefix the router is mounted at, those the route table answers `404` or `405` included.
