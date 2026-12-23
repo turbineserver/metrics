@@ -138,9 +138,7 @@ readmeTwiceTrap()
   _ = Metrics(registry = r)
   _ = Metrics(registry = r)
 
-@test(
-  "the README's scoping rules: the root router counts every `404`, a wrapped table counts none by route"
-)
+@test("the README's scoping rules: the root router counts every `404`, a wrapped table counts none by route")
 readmeScoping()
   val partial = Metrics()
   val api = router().use(partial.middleware).get("/users/:id", readmeUser)

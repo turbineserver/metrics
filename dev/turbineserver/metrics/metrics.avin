@@ -86,9 +86,8 @@ class Metrics(
     buckets.map(b -> b.toSecondsReal),
     maxSeries,
   )
-  private val active: Gauge = registry.gauge(
-    "http_requests_in_flight", "Requests being answered now."
-  )
+  private val active: Gauge =
+    registry.gauge("http_requests_in_flight", "Requests being answered now.")
 
   // The middleware that counts and times each request it covers: in a router, every request under
   // the prefix the router is mounted at, those the route table answers `404` or `405` included.

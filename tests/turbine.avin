@@ -70,27 +70,20 @@ countsOf(app: (Metrics) -> Router)
   )
   assertEq(m.inFlight, long(0))
 
-@test(
-  "requests labelled by the matched pattern, the table's `404` and `405` as `unmatched`, in the block form"
-)
+@test("requests labelled by the matched pattern, the table's `404` and `405` as `unmatched`, in the block form")
 blockCounts()
   countsOf(blockApp)
 
-@test(
-  "requests labelled by the matched pattern, the table's `404` and `405` as `unmatched`, in the builder form"
-)
+@test("requests labelled by the matched pattern, the table's `404` and `405` as `unmatched`, in the builder form")
 builtCounts()
   countsOf(builtApp)
 
-@test(
-  "the block form and the builder form list the same routes, the `/api` ones covered by one middleware"
-)
+@test("the block form and the builder form list the same routes, the `/api` ones covered by one middleware")
 sameEndpoints()
   val block = compiled(blockApp(Metrics()))
   val built = compiled(builtApp(Metrics()))
-  val listing = (t: RouteTable) -> t.endpoints.map(
-    e -> s"${e.method} ${e.pattern} ${e.middleware.size}"
-  )
+  val listing = (t: RouteTable) -> t.endpoints.map(e ->
+    s"${e.method} ${e.pattern} ${e.middleware.size}")
   assertEq(
     listing(block),
     [
@@ -164,9 +157,7 @@ wrappedOutside()
     ],
   )
 
-@test(
-  "a router mounted at `/` counts its routes and their `405`, but a `404` runs only the parent's middleware"
-)
+@test("a router mounted at `/` counts its routes and their `405`, but a `404` runs only the parent's middleware")
 mountedAtRoot()
   val m = Metrics()
   val inner = router
@@ -197,9 +188,7 @@ mountedAtRoot()
     ["http_requests_total{method=\"GET\",route=\"unmatched\",status=\"4xx\"} 1"],
   )
 
-@test(
-  "the module is imported beside `avin.metrics`, a registry of the program's own shared with it"
-)
+@test("the module is imported beside `avin.metrics`, a registry of the program's own shared with it")
 besideTheRegistry()
   val r = metrics.Registry()
   val jobs = r.counter("jobs_total", "Jobs run.")
