@@ -82,7 +82,9 @@ counted(time: Stepped) -> (Metrics, Response)
   _ = table.handle(ServerRequest("GET", "/nowhere"))
   (m, table.handle(ServerRequest("GET", "/metrics")))
 
-@test("requests counted by method, route pattern and status class, latencies into cumulative buckets")
+@test(
+  "requests counted by method, route pattern and status class, latencies into cumulative buckets"
+)
 countedByRoute()
   val (m, shown) = counted(Stepped())
   assertEq(shown.status, 200)
@@ -153,7 +155,9 @@ observedDirectly()
     ["http_request_duration_seconds_sum{method=\"GET\",route=\"/odd\"} 0.001"],
   )
 
-@test("no buckets keeps only `+Inf`, the sum and the count; the default buckets run from 5 ms to 10 s")
+@test(
+  "no buckets keeps only `+Inf`, the sum and the count; the default buckets run from 5 ms to 10 s"
+)
 bucketsChosen()
   val bare = Metrics(Vector.empty[Duration](), Stepped().clock)
   bare.observe("GET", "/", 200, millis(3))

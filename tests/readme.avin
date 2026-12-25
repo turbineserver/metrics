@@ -150,10 +150,13 @@ readmeScoping()
     ["http_requests_total{method=\"GET\",route=\"/users/:id\",status=\"2xx\"} 1"],
   )
   val whole = Metrics()
-  val covered = router().use(whole.middleware).get("/metrics", whole.handler).mount(
-    "/",
-    router().get("/users/:id", readmeUser),
-  ).compile().ok.get
+  val covered = router()
+    .use(whole.middleware)
+    .get("/metrics", whole.handler)
+    .mount("/", router().get("/users/:id", readmeUser))
+    .compile()
+    .ok
+    .get
   _ = covered.handle(ServerRequest("GET", "/nothing"))
   _ = covered.handle(ServerRequest("GET", "/metrics"))
   assertEq(
